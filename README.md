@@ -33,8 +33,8 @@ Then open `http://127.0.0.1:8000/docs` to try the API.
 │   ├── risk_scoring.py
 │   └── inference.py         # Model loading and scoring for the API
 ├── notebooks/
-│   ├── original_data_generation.ipynb   # Original all-in-one notebook, unchanged
-│   └── aml_project_walkthrough.ipynb    # Walkthrough using src/
+│   ├── aml_project_walkthrough.ipynb    # Step-by-step walkthrough; calls src/ only
+│   └── archive/                         # Original all-in-one notebook (reference only; not run)
 ├── data/                    # Generated data (not committed)
 ├── outputs/                 # Models, metrics, predictions (not committed)
 ├── tests/
@@ -42,6 +42,8 @@ Then open `http://127.0.0.1:8000/docs` to try the API.
 ├── pyproject.toml           # pytest configuration
 └── requirements.txt
 ```
+
+All the logic that runs lives in `src/`: `run_pipeline.py`, the API (`main.py`) and the tests all use it. The walkthrough notebook only calls `src/` functions. The original notebook in `notebooks/archive/` is kept for reference; nothing runs it, and it predates the fixes described in `MIGRATION_NOTES.md`.
 
 ## Setup
 
