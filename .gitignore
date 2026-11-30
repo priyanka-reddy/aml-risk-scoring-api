@@ -3,14 +3,16 @@ __pycache__/
 *.py[cod]
 *.pkl
 *.joblib
+.pytest_cache/
 .venv/
 venv/
 .env
 .ipynb_checkpoints/
 
-# Generated datasets and outputs (uncomment if you prefer not to version them)
-# data/raw/*.csv
-# data/processed/*.csv
-# outputs/models/*
-# outputs/metrics/*
-# outputs/predictions/*
+# Generated datasets and outputs (reproducible with `python run_pipeline.py`)
+data/raw/*.csv
+data/processed/*.csv
+outputs/models/*
+outputs/metrics/*
+outputs/predictions/*
+!**/.gitkeep

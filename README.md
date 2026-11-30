@@ -26,6 +26,8 @@ financial-crime-aml-risk-scoring/
 ├── notebooks/
 │   └── original_data_generation.ipynb  # Original notebook, preserved unchanged
 ├── src/
+│   ├── config.py            # Paths, seeds, column lists, modelling settings
+│   ├── pipeline.py          # End-to-end orchestration
 │   ├── data_generation.py
 │   ├── scenario_generation.py
 │   ├── feature_engineering.py
@@ -41,6 +43,7 @@ financial-crime-aml-risk-scoring/
 │   └── predictions/
 ├── tests/
 ├── run_pipeline.py
+├── pyproject.toml           # pytest configuration
 ├── requirements.txt
 └── README.md
 ```
@@ -64,17 +67,23 @@ If you use Anaconda, you can instead create and activate a Conda environment, th
 python run_pipeline.py
 ```
 
-By default, the pipeline generates 10,000 customers. To run a smaller development sample, import and call `main`:
+By default, the pipeline generates 10,000 customers (about 310,000 transactions) and takes roughly a minute. Options:
 
 ```bash
-python -c "from run_pipeline import main; main(n_customers=1000)"
+python run_pipeline.py --n-customers 1000          # smaller development sample
+python run_pipeline.py --as-of-date 2026-11-30     # fix the end of the data period
+python run_pipeline.py --seed 7 --output-dir runs/seed7/outputs --data-dir runs/seed7/data
 ```
 
-Run the smoke test:
+Generated data is reproducible for a given seed and as-of date. Without `--as-of-date`, onboarding dates and the transaction period end on the day of the run, so runs on different days produce different data.
+
+Run the tests:
 
 ```bash
 pytest -q
 ```
+
+The tests cover data generation (reproducibility, KYC and channel rules, date bounds), scenario labelling, customer features on hand-made data, threshold selection, and a small end-to-end pipeline run.
 
 ## Outputs
 
