@@ -135,20 +135,19 @@ def customer_relative_features(tx):
 
 
 def build_customer_model_dataset(customers, transactions, geography):
-    """One row per customer: profile, transaction features, relative features and the target.
+    """One row per customer: profile, transaction features, relative features and, if labelled, the target.
 
-    The target ``suspicious_customer`` is 1 if any of the customer's transactions
-    carries a scenario label. Returns ``(model_df, enriched_transactions)``.
+    When transactions carry ``is_suspicious`` (training data), the target
+    ``suspicious_customer`` is 1 if any of the customer's transactions is
+    labelled. Unlabelled transactions (scoring) produce features only.
+    Returns ``(model_df, enriched_transactions)``.
     """
     tx = enrich_transactions(transactions, geography)
     features = aggregate_transaction_features(tx).merge(max_cash_deposits_in_window(tx), on="customer_id", how="left")
-    target = tx.groupby("customer_id")["is_suspicious"].max().rename(TARGET).reset_index()
-
-    model = (
-        customers[PROFILE_COLUMNS]
-        .merge(features, on="customer_id", how="left")
-        .merge(target, on="customer_id", how="left")
-    )
+    model = customers[PROFILE_COLUMNS].merge(features, on="customer_id", how="left")
+    if "is_suspicious" in tx.columns:
+        target = tx.groupby("customer_id")["is_suspicious"].max().rename(TARGET).reset_index()
+        model = model.merge(target, on="customer_id", how="left")
     numeric = model.select_dtypes(include="number").columns
     model[numeric] = model[numeric].fillna(0)
 

@@ -1,12 +1,12 @@
-"""Decision-threshold selection on a validation split of the training data."""
+"""Decision-threshold selection and model selection from out-of-fold predictions."""
 import pandas as pd
-from sklearn.base import clone
 from sklearn.metrics import (
-    classification_report, confusion_matrix, f1_score, precision_recall_curve, precision_score, recall_score,
+    average_precision_score, classification_report, confusion_matrix, f1_score, precision_recall_curve,
+    precision_score, recall_score,
 )
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import StratifiedKFold, cross_val_predict
 
-from src.config import SEED, TARGET_PRECISION, VALIDATION_SIZE
+from src.config import CV_FOLDS, SEED, TARGET_PRECISION
 
 
 def evaluate_thresholds(y_true, probabilities):
@@ -18,31 +18,46 @@ def evaluate_thresholds(y_true, probabilities):
 
 
 def select_threshold(results, target_precision=TARGET_PRECISION):
-    """Highest-recall threshold that reaches ``target_precision``; best-F1 threshold if none does."""
+    """Highest-recall threshold that reaches ``target_precision``; best-F1 threshold if none does.
+
+    Many thresholds often share the same recall; among those, the one with the
+    highest precision is chosen, so no precision is given up without a recall gain.
+    """
     eligible = results[results["precision"] >= target_precision]
     if eligible.empty:
         return results.loc[results["f1_score"].idxmax()]
-    return eligible.loc[eligible["recall"].idxmax()]
+    best_recall = eligible[eligible["recall"] == eligible["recall"].max()]
+    return best_recall.loc[best_recall["precision"].idxmax()]
 
 
-def tune_thresholds(models, X_train, y_train, target_precision=TARGET_PRECISION,
-                    validation_size=VALIDATION_SIZE, random_state=SEED):
-    """Refit a copy of each model on part of the training data and pick its threshold on the rest.
+def out_of_fold_probabilities(model, X, y, n_splits=CV_FOLDS, random_state=SEED):
+    """Each training customer's probability from a model that did not see that customer."""
+    cv = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=random_state)
+    return cross_val_predict(model, X, y, cv=cv, method="predict_proba")[:, 1]
 
-    Returns ``{model_name: {"threshold": float, "validation_results": DataFrame}}``.
+
+def tune_thresholds(models, X_train, y_train, target_precision=TARGET_PRECISION, n_splits=CV_FOLDS):
+    """Pick each model's threshold from out-of-fold predictions over the whole training set.
+
+    Using every training customer (instead of a single small validation split)
+    makes the choice far less sensitive to which few positives happen to be held out.
+    Returns ``{model_name: {"threshold", "cv_pr_auc", "validation_results"}}``.
     """
-    X_fit, X_val, y_fit, y_val = train_test_split(
-        X_train, y_train, test_size=validation_size, random_state=random_state, stratify=y_train
-    )
     selected = {}
     for name, model in models.items():
-        probabilities = clone(model).fit(X_fit, y_fit).predict_proba(X_val)[:, 1]
-        table = evaluate_thresholds(y_val, probabilities)
+        probabilities = out_of_fold_probabilities(model, X_train, y_train, n_splits)
+        table = evaluate_thresholds(y_train, probabilities)
         selected[name] = {
             "threshold": float(select_threshold(table, target_precision)["threshold"]),
+            "cv_pr_auc": float(average_precision_score(y_train, probabilities)),
             "validation_results": table,
         }
     return selected
+
+
+def select_serving_model(tuned):
+    """Name of the model with the best cross-validated PR-AUC."""
+    return max(tuned, key=lambda name: tuned[name]["cv_pr_auc"])
 
 
 def threshold_report(y_true, probabilities, threshold):

@@ -52,6 +52,19 @@ def test_transactions_within_period_and_after_onboarding(customers, transactions
     assert (dates >= pd.to_datetime(onboarding)).all()
 
 
+def test_flags_follow_transaction_type(transactions):
+    cash_types = transactions["transaction_type"].isin(["Cash Deposit", "Cash Withdrawal"])
+    assert (transactions.loc[cash_types, "cash_flag"] == 1).all()
+    transfers = transactions["transaction_type"] == "International Transfer"
+    assert (transactions.loc[transfers, "international_flag"] == 1).all()
+
+
+def test_default_as_of_date_is_fixed():
+    first = generate_customers(30, seed=2)
+    pd.testing.assert_frame_equal(first, generate_customers(30, seed=2))
+    assert pd.to_datetime(first["onboarding_date"]).max() <= pd.Timestamp("2026-11-30")
+
+
 def test_fixed_channels_and_international_counterparties(customers, transactions):
     for txn_type, channel in FIXED_CHANNELS.items():
         assert (transactions.loc[transactions["transaction_type"] == txn_type, "channel"] == channel).all()

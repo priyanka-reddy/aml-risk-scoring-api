@@ -12,28 +12,49 @@ def labelled(customers, transactions):
     return apply_aml_scenarios(customers, transactions, seed=7)
 
 
-def test_scenarios_only_change_labelled_rows(transactions, labelled):
-    normal = labelled["aml_scenario"] == "Normal"
+def test_untouched_rows_are_unchanged(transactions, labelled):
+    untouched = (labelled["aml_scenario"] == "Normal") & labelled["benign_pattern"].isna()
     original = transactions.copy()
     original["transaction_date"] = pd.to_datetime(original["transaction_date"])
-    pd.testing.assert_frame_equal(labelled.loc[normal, original.columns], original.loc[normal])
+    pd.testing.assert_frame_equal(labelled.loc[untouched, original.columns], original.loc[untouched])
+    normal = labelled["aml_scenario"] == "Normal"
     assert (labelled.loc[~normal, "is_suspicious"] == 1).all() and (labelled.loc[normal, "is_suspicious"] == 0).all()
 
 
-def test_scenario_rules(customers, labelled):
+def test_structuring_cases(labelled):
     structuring = labelled[labelled["aml_scenario"] == "Structuring"]
-    assert structuring["amount"].between(80_000, 99_000).all() and (structuring["cash_flag"] == 1).all()
+    assert structuring["amount"].between(80_000, 99_000).all()
+    assert (structuring[["cash_flag", "international_flag"]].to_numpy() == [1, 0]).all()
+    assert (structuring["channel"] == "Branch").all() and (structuring["transaction_type"] == "Cash Deposit").all()
+    sizes = structuring.groupby("scenario_id").size()
+    assert sizes.between(3, 5).all() and len(sizes) == 100  # every chosen customer gets a case
     validate_structuring(labelled)
 
+
+def test_other_scenarios(customers, labelled):
     cash = labelled[labelled["aml_scenario"] == "Unusual Cash Deposit"]
-    assert (cash["amount"] >= 500_000).all() and (cash["transaction_type"] == "Cash Deposit").all()
+    assert (cash["amount"] >= 500_000).all() and (cash["channel"] == "Branch").all()
     segments = cash["customer_id"].map(customers.set_index("customer_id")["segment"])
     assert (segments == "Cash Intensive Business").all()
 
     transfers = labelled[labelled["aml_scenario"] == "High Risk Country Transfer"]
     assert transfers["counterparty_country"].isin(HIGH_RISK_COUNTRIES).all()
     assert (transfers["channel"] == "SWIFT").all() and transfers["amount"].between(100_000, 1_000_000).all()
+    assert (transfers[["cash_flag", "international_flag"]].to_numpy() == [0, 1]).all()
 
+
+def test_benign_lookalikes_are_labelled_normal(labelled):
+    benign = labelled[labelled["benign_pattern"].notna()]
+    assert (benign["is_suspicious"] == 0).all() and (benign["aml_scenario"] == "Normal").all()
+    suspicious_customers = set(labelled.loc[labelled["is_suspicious"] == 1, "customer_id"])
+    assert suspicious_customers.isdisjoint(benign["customer_id"])
+    deposits = benign[benign["benign_pattern"] == "Sub-threshold Deposits"]
+    dates = deposits.groupby("customer_id")["transaction_date"]
+    gaps = (dates.max() - dates.min()).dt.days
+    assert ((gaps == 0) | (gaps >= 30)).all()  # never a 7-day structuring pattern
+
+
+def test_scenario_groups_are_disjoint(labelled):
     customers_per_scenario = labelled[labelled["is_suspicious"] == 1].groupby("aml_scenario")["customer_id"].unique()
     groups = [set(ids) for ids in customers_per_scenario]
     assert all(a.isdisjoint(b) for i, a in enumerate(groups) for b in groups[i + 1:])
@@ -86,4 +107,10 @@ def test_model_dataset(customers, labelled):
     flagged = set(labelled.loc[labelled["is_suspicious"] == 1, "customer_id"])
     assert set(model_df.loc[model_df["suspicious_customer"] == 1, "customer_id"]) == flagged
     assert (model_df["cash_transaction_ratio"].between(0, 1)).all()
-    assert "aml_scenario" not in model_df and "is_suspicious" not in model_df
+    assert not {"aml_scenario", "is_suspicious", "benign_pattern"} & set(model_df.columns)
+
+
+def test_unlabelled_transactions_give_features_without_target(customers, labelled):
+    unlabelled = labelled.drop(columns=["aml_scenario", "is_suspicious", "scenario_id", "benign_pattern"])
+    model_df, _ = build_customer_model_dataset(customers, unlabelled, generate_geography_risk())
+    assert "suspicious_customer" not in model_df and len(model_df) == len(customers)

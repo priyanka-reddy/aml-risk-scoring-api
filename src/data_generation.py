@@ -1,8 +1,8 @@
 """Synthetic customer, transaction, geography-risk and alert-history generation.
 
-The rules and seeds reproduce the original notebook. Each generator uses its
-own random generators instead of the global NumPy/``random`` state, so calling
-one generator never changes the output of another.
+Each generator uses its own random generators instead of the global
+NumPy/``random`` state, so calling one generator never changes the output of
+another. With the same seed and as-of date the output is always identical.
 """
 import random
 
@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 from faker import Faker
 
-from src.config import SEED, TRANSACTION_START_DATE
+from src.config import DEFAULT_AS_OF_DATE, SEED, TRANSACTION_START_DATE
 
 # ---------------------------------------------------------------------------
 # Customer profiles
@@ -71,6 +71,10 @@ TRANSACTION_WEIGHTS = {
     "Private Banking": [0.25, 0.20, 0.20, 0.20, 0.15],
     "Cash Intensive Business": [0.30, 0.10, 0.20, 0.10, 0.30],
 }
+# Transaction types that always involve cash / always cross borders. Other types are
+# cash or international with the segment's cash/international probability.
+CASH_TRANSACTION_TYPES = {"Cash Deposit", "Cash Withdrawal"}
+INTERNATIONAL_TRANSACTION_TYPES = {"International Transfer"}
 CHANNELS = ["Branch", "ATM", "Mobile Banking", "Internet Banking", "UPI", "POS", "SWIFT"]
 CHANNEL_WEIGHTS = [0.10, 0.10, 0.25, 0.15, 0.25, 0.15, 0.00]
 # Transaction types with a fixed channel; all others draw from CHANNEL_WEIGHTS.
@@ -119,20 +123,27 @@ class _Chooser:
         return self.items[self.cdf.searchsorted(rs.random_sample(), side="right")]
 
 
-def generate_customers(n_customers=10_000, seed=SEED, as_of_date=None):
-    """Generate the customer master.
+def kyc_risk_rating(pep_flag, adverse_media_flag, high_risk_occupation_flag, residence_country):
+    """KYC risk: High for PEPs, adverse media or high-risk occupations; Medium for high-risk residence."""
+    if pep_flag or adverse_media_flag or high_risk_occupation_flag:
+        return "High"
+    if residence_country in HIGH_RISK_COUNTRIES:
+        return "Medium"
+    return "Low"
 
-    Onboarding dates fall in the five years before ``as_of_date`` (default: today).
-    """
+
+def is_high_risk_occupation(segment):
+    return int(segment == "Cash Intensive Business")
+
+
+def generate_customers(n_customers=10_000, seed=SEED, as_of_date=DEFAULT_AS_OF_DATE):
+    """Generate the customer master. Onboarding dates fall in the five years before ``as_of_date``."""
     rng = random.Random(seed)
     rs = np.random.RandomState(seed)
     fake = Faker()
     fake.seed_instance(seed)
-    if as_of_date is None:
-        onboarding_bounds = {"start_date": "-5y", "end_date": "today"}
-    else:
-        end = pd.Timestamp(as_of_date).date()
-        onboarding_bounds = {"start_date": end - pd.DateOffset(years=5), "end_date": end}
+    end = pd.Timestamp(as_of_date).date()
+    onboarding_bounds = {"start_date": (pd.Timestamp(end) - pd.DateOffset(years=5)).date(), "end_date": end}
 
     segment_names, segment_weights = list(SEGMENTS), list(SEGMENTS.values())
     rows = []
@@ -145,14 +156,8 @@ def generate_customers(n_customers=10_000, seed=SEED, as_of_date=None):
         onboarding = fake.date_between(**onboarding_bounds)
         pep = int(rs.choice([0, 1], p=[0.99, 0.01]))
         adverse = int(rs.choice([0, 1], p=[0.985, 0.015]))
-        high_risk_occupation = int(segment == "Cash Intensive Business")
-
-        if pep or adverse or high_risk_occupation:
-            kyc_risk = "High"
-        elif country in HIGH_RISK_COUNTRIES:
-            kyc_risk = "Medium"
-        else:
-            kyc_risk = "Low"
+        high_risk_occupation = is_high_risk_occupation(segment)
+        kyc_risk = kyc_risk_rating(pep, adverse, high_risk_occupation, country)
 
         rows.append({
             "customer_id": f"CUST{i:06d}",
@@ -170,15 +175,18 @@ def generate_customers(n_customers=10_000, seed=SEED, as_of_date=None):
     return pd.DataFrame(rows)
 
 
-def generate_transactions(customer_df, seed=SEED, start_date=TRANSACTION_START_DATE, end_date=None):
+def generate_transactions(customer_df, seed=SEED, start_date=TRANSACTION_START_DATE, end_date=DEFAULT_AS_OF_DATE):
     """Generate transactions from each customer's segment behaviour.
 
     Transactions fall between ``start_date`` (or the customer's onboarding date,
-    if later) and ``end_date`` (default: today).
+    if later) and ``end_date``. Cash deposits and withdrawals are always
+    cash-flagged and international transfers always international-flagged;
+    other types are flagged with the segment's cash/international probability.
+    International transactions have a non-Indian counterparty.
     """
     rs = np.random.RandomState(seed)
     start = pd.Timestamp(start_date)
-    end = pd.Timestamp.today().normalize() if end_date is None else pd.Timestamp(end_date)
+    end = pd.Timestamp(end_date)
 
     type_choosers = {s: _Chooser(TRANSACTION_TYPES[s], TRANSACTION_WEIGHTS[s]) for s in TRANSACTION_TYPES}
     choose_channel = _Chooser(CHANNELS, CHANNEL_WEIGHTS)
@@ -204,9 +212,15 @@ def generate_transactions(customer_df, seed=SEED, start_date=TRANSACTION_START_D
         customer_id = customer.customer_id
         for date in dates:
             amount = round(float(rs.lognormal(log_medians[segment], AMOUNT_SIGMA)), 2)
-            cash_flag = int(rs.binomial(1, behavior["cash_probability"]))
-            international_flag = int(rs.binomial(1, behavior["international_probability"]))
             txn_type = type_choosers[segment](rs)
+            if txn_type in CASH_TRANSACTION_TYPES:
+                cash_flag = 1
+            else:
+                cash_flag = int(rs.binomial(1, behavior["cash_probability"]))
+            if txn_type in INTERNATIONAL_TRANSACTION_TYPES:
+                international_flag = 1
+            else:
+                international_flag = int(rs.binomial(1, behavior["international_probability"]))
             channel = FIXED_CHANNELS.get(txn_type) or choose_channel(rs)
             counterparty = choose_counterparty(rs) if international_flag else customer.residence_country
 
